@@ -105,7 +105,7 @@ func TestGeneratedTrojanLinksParseBack(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseLink: %v", err)
 			}
-			srv := firstServer(t, res.Outbound)
+			srv := flatSettings(t, res.Outbound)
 			if srv["address"] != tc.address || srv["port"] != 443 || srv["password"] != tc.password {
 				t.Errorf("server = %#v, want address %q port 443 password %q", srv, tc.address, tc.password)
 			}
@@ -144,13 +144,8 @@ func TestGeneratedIPv6LinksParseBack(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseLink: %v", err)
 			}
-			var address, port any
-			if settings := res.Outbound["settings"].(map[string]any); settings["servers"] != nil {
-				srv := firstServer(t, res.Outbound)
-				address, port = srv["address"], srv["port"]
-			} else {
-				address, port = settings["address"], settings["port"]
-			}
+			settings := flatSettings(t, res.Outbound)
+			address, port := settings["address"], settings["port"]
 			if address != "2001:db8::1" || port != 443 {
 				t.Errorf("address/port = %v/%v, want 2001:db8::1/443", address, port)
 			}

@@ -46,9 +46,7 @@ func TestValidateOutboundAcceptsValidSocks(t *testing.T) {
 	ob := map[string]any{
 		"tag":      "a-ui-probe",
 		"protocol": "socks",
-		"settings": map[string]any{
-			"servers": []any{map[string]any{"address": "1.2.3.4", "port": 1080}},
-		},
+		"settings": map[string]any{"address": "1.2.3.4", "port": 1080},
 	}
 	if err := ValidateOutbound(ob); err != nil {
 		t.Errorf("valid socks outbound was rejected: %v", err)
@@ -101,9 +99,7 @@ func TestValidateOutboundRejectsTagCollidingWithInjectedBlackhole(t *testing.T) 
 	ob := map[string]any{
 		"tag":      model.BlockOutboundTag,
 		"protocol": "socks",
-		"settings": map[string]any{
-			"servers": []any{map[string]any{"address": "1.2.3.4", "port": 1080}},
-		},
+		"settings": map[string]any{"address": "1.2.3.4", "port": 1080},
 	}
 	if err := ValidateOutbound(ob); err == nil {
 		t.Errorf("a tag colliding with the always-injected blackhole %q must be rejected",
@@ -123,9 +119,7 @@ func TestValidateOutboundAllowsWhenBaselineTemplateIsAlreadyInvalid(t *testing.T
 	ob := map[string]any{
 		"tag":      "a-ui-probe",
 		"protocol": "socks",
-		"settings": map[string]any{
-			"servers": []any{map[string]any{"address": "1.2.3.4", "port": 1080}},
-		},
+		"settings": map[string]any{"address": "1.2.3.4", "port": 1080},
 	}
 	if err := ValidateOutbound(ob); err != nil {
 		t.Errorf("a pre-existing template error must not block an unrelated save: %v", err)
@@ -142,9 +136,7 @@ func TestValidateOutboundReplacingNeverRemovesTheInjectedBlackhole(t *testing.T)
 	ob := map[string]any{
 		"tag":      model.BlockOutboundTag,
 		"protocol": "socks",
-		"settings": map[string]any{
-			"servers": []any{map[string]any{"address": "1.2.3.4", "port": 1080}},
-		},
+		"settings": map[string]any{"address": "1.2.3.4", "port": 1080},
 	}
 	if err := ValidateOutboundReplacing(ob, model.BlockOutboundTag); err == nil {
 		t.Errorf("editing a node that carries the reserved tag %q must still be rejected",

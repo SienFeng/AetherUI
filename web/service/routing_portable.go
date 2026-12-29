@@ -11,6 +11,7 @@ import (
 	"a-ui/database/model"
 	"a-ui/logger"
 	"a-ui/util/common"
+	"a-ui/util/link"
 )
 
 // 导出文件的格式标识与版本。两者都是跨版本契约，改动前必须想清楚
@@ -660,6 +661,8 @@ func (s *RoutingPortableService) importOutbounds(items []PortableOutbound, repor
 			continue
 		}
 		ob["tag"] = item.Tag
+		// 升级前导出的文件里是旧式嵌套写法。
+		link.FlattenOutbound(ob)
 		// 与新增/编辑路径同样过真实 xray 校验：一个坏配置会让整份
 		// bin/config.json 加载失败、全员断网。fail open 策略照旧——
 		// xray 二进制缺失或超时时 ValidateOutbound 会放行并记日志。

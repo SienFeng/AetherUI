@@ -2964,10 +2964,10 @@
             nodeRefCount(id) {
                 return this.rules.filter(r => r.action === 'proxy' && r.outboundId === id).length;
             },
-            // 从节点保存的 outbound JSON 里取「服务器:端口」。vless / vmess 传统写法在
-            // settings.vnext[0]，新版 xray 的扁平写法直接是 settings.address / port；
-            // trojan / shadowsocks / socks / http 在 settings.servers[0]；wireguard 在
-            // settings.peers[0].endpoint。解析不了就显示「—」，不猜。
+            // 从节点保存的 outbound JSON 里取「服务器:端口」。现在保存的都是扁平写法
+            // settings.address / port；存量节点可能还是旧写法：vless / vmess 在
+            // settings.vnext[0]，trojan / shadowsocks / socks / http 在 settings.servers[0]。
+            // wireguard 在 settings.peers[0].endpoint。解析不了就显示「—」，不猜。
             nodeAddress(node) {
                 try {
                     const st = (JSON.parse(node.config || '{}').settings) || {};

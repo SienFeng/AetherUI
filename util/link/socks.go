@@ -70,15 +70,16 @@ func parseSocks(rawLink string) (*ParseResult, error) {
 	}
 	port := defaultPort(portStr, 1080)
 
-	server := map[string]any{"address": host, "port": port}
+	settings := map[string]any{"address": host, "port": port}
 	if user != "" || pass != "" {
-		server["users"] = []any{map[string]any{"user": user, "pass": pass}}
+		settings["user"] = user
+		settings["pass"] = pass
 	}
 
 	ob := Outbound{
 		"protocol":       "socks",
 		"tag":            remark,
-		"settings":       map[string]any{"servers": []any{server}},
+		"settings":       settings,
 		"streamSettings": buildStream("tcp", "none"),
 	}
 	identity := "socks:" + user + "@" + host + ":" + strconv.Itoa(port)
