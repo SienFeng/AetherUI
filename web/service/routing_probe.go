@@ -17,6 +17,7 @@ import (
 	"a-ui/database/model"
 	"a-ui/logger"
 	"a-ui/util/common"
+	"a-ui/util/link"
 	"a-ui/xray"
 )
 
@@ -296,6 +297,7 @@ func (s *ProbeService) run(node *model.OutboundNode) *ProbeResult {
 // writeProbeConfig 落一份最小配置：回环 socks 入站 + 被测出站，没有 routing。
 // 文件里带着节点密码，权限必须是 0600。
 func writeProbeConfig(ob map[string]any, port int) (string, error) {
+	link.FlattenOutbound(ob)
 	cfg := map[string]any{
 		"log": map[string]any{"loglevel": "none"},
 		"inbounds": []any{map[string]any{

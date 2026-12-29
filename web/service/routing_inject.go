@@ -13,11 +13,12 @@ import (
 	"a-ui/util/common"
 	"a-ui/util/domain"
 	"a-ui/util/json_util"
+	"a-ui/util/link"
 	"a-ui/xray"
 )
 
 // RoutingInjector 把数据库里的出站节点与分流规则增量注入到 xray 配置中。
-// 用户手写的 xrayTemplateConfig 原样保留，生成内容一律追加在末尾：
+// 用户手写的 xrayTemplateConfig 保留（出站的旧式嵌套写法会转成扁平），生成内容一律追加在末尾：
 //   - 出站追加到末尾，模板里的 freedom 才能继续当 xray 的默认出站
 //   - 规则追加到末尾，模板里屏蔽私网/BT 的安全规则才能保持更高优先级
 type RoutingInjector struct {
@@ -377,6 +378,13 @@ func (s *RoutingInjector) buildOutbounds(existing json_util.RawMessage) ([]any, 
 			return nil, nil, "", err
 		}
 	}
+	// 模板里手写的出站也可能是旧式嵌套写法。热应用能把它加进运行中的新核心，
+	// 下一次整进程重启却会拒绝整份配置，所以这里必须一并转换。
+	for _, item := range outbounds {
+		if ob, ok := item.(map[string]any); ok {
+			link.FlattenOutbound(ob)
+		}
+	}
 	defaultTag := tagDefaultOutbound(outbounds)
 	// 私网守卫必须在计量出站复制默认出站之前加上，见 freedom_guard.go。
 	guardFreedomPrivate(outbounds)
@@ -412,6 +420,9 @@ func (s *RoutingInjector) buildOutbounds(existing json_util.RawMessage) ([]any, 
 			continue
 		}
 		ob["tag"] = node.Tag
+		// 库里的存量节点可能还是旧式嵌套写法，新核心见到就拒绝整份配置。只改这份
+		// 解码出来的副本、不回写数据库：SetExitCountry 与探测都拿 config 原文做身份比对。
+		link.FlattenOutbound(ob)
 		outbounds = append(outbounds, ob)
 		usable[node.Id] = node.Tag
 	}

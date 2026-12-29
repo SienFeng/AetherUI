@@ -97,6 +97,7 @@ go mod tidy && go vet ./...
 - **`bin/config.json` 原子写入（0600）且在 `p.Stop()` 之前写**：改动前先杀健康的核心、再 `os.WriteFile`（原地截断），磁盘满或只读时全员断网；文件里有 UUID、密码与 REALITY 私钥，原来是 0755。`Stop` 有界等待旧进程退出（5 秒）；**等不到（SIGKILL 之后仍不退出）时 `RestartXray` 报错、不起新进程、继续持有旧进程**（重启标志由调用方放回，下一轮再停）——改动前照样换掉 `p` 起新核心，新核心因端口还被占着起不来，卡住的旧进程也不再归面板管。进程在 `IsRunning` 与 `Stop` 之间自己退出返回 `xray.ErrNotRunning`，照常起新的。`UpdateXray` 停不下旧核心时不解压、不切换版本，`Server.Stop` 记 Error。重启前先拉一次流量（`drainTraffic`），主库累加失败时入站增量暂存、下一轮补写（只重试主库那一份，历史与计量不重试以免重复）。
 - **下发失败把重启标志放回去**（`applyPendingXrayChange`，同一错误 5 分钟只记一条 Error），`CheckInboundJob` 部分成功也置标志。改动前标志在下发之前就被消费掉，一次读库失败让到期停用一直不生效。
 - **「切换版本」先用新核心 `run -test` 当前配置，fail closed**（`xray_version_check.go`）：新核心不认当前配置（例如 26.x 拒绝 mKCP 的 header / seed）时拒绝切换，而不是切过去全员断网。
+- **代理出站一律下发扁平写法**（`link.FlattenOutbound`）：xray v26.12.22 删掉了 `settings.vnext`（vmess / vless）与 `settings.servers`（trojan / shadowsocks / socks / http），见到就拒绝整份配置。链接解析器直接产出扁平写法；新增、编辑、导入在校验前转换；库里的存量节点**不迁移**，在 `buildOutbounds` 与 `writeProbeConfig` 里转换解码后的副本——`SetExitCountry` 与探测拿 `config` 原文做身份比对，不要改成在 getter 里改写字符串。多服务器、多用户等无法转换的形状原样交给 xray 报错；`xrayTemplateConfig` 里手写的出站在生成时同样转换（设置原文不改）——热应用能把旧写法加进运行中的新核心，下次整进程重启才全员断网。扁平写法需要 xray ≥ v25.10.15。**回退面板到没有这项转换的版本之前，必须先把核心切回 v26.11.9 或更早**：旧面板启动时不校验，会把库里的旧写法原样下发给新核心。
 - **模板里 `xray.Config` 不认识的顶层段只告警、不保留**（`xray/config_keys.go`）：保留的话，被忽略了多年的段会在升级后突然生效，一个坏段就能拖垮整个核心。
 - **xray 以 `TZ=UTC` 启动**，访问日志按 UTC 解析、比读取时刻还晚的时间钳到读取时刻（升级那一轮旧核心按本地时间写的行，在东半球会落到未来、顶走游标）。代价：首页的 xray 错误提示与管理员自己配的 error.log 时间是 UTC。
 

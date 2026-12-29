@@ -86,6 +86,7 @@ func (s *OutboundNodeService) persist(ob map[string]any, protocol, remark string
 		return nil, err
 	}
 	ob["tag"] = tag
+	link.FlattenOutbound(ob)
 	if err := ValidateOutbound(ob); err != nil {
 		return nil, err
 	}
@@ -150,6 +151,7 @@ func (s *OutboundNodeService) Update(node *model.OutboundNode) error {
 			return common.NewError("outbound JSON 不能为 null")
 		}
 		ob["tag"] = old.Tag
+		link.FlattenOutbound(ob)
 		// 编辑路径与新增路径一样要过真实 xray 校验：否则用户可以先建一个
 		// 合法节点、再把它编辑成坏配置，同样会让整份配置作废、全员断网。
 		// 走 Replacing 版本，把完整配置里那份旧的同 tag 出站先摘掉，

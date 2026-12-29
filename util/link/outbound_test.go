@@ -358,7 +358,7 @@ func TestParseShadowsocks(t *testing.T) {
 			if res.Outbound["protocol"] != "shadowsocks" {
 				t.Fatalf("protocol = %v, want shadowsocks", res.Outbound["protocol"])
 			}
-			srv := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+			srv := res.Outbound["settings"].(map[string]any)
 			if srv["address"] != c.host {
 				t.Errorf("address = %v, want %v", srv["address"], c.host)
 			}

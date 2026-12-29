@@ -140,14 +140,9 @@ func TestUpdateKeepsTagWhenConfigEdited(t *testing.T) {
 	if !ok {
 		t.Fatalf("settings missing in persisted config: %v", cfg)
 	}
-	servers, ok := settings["servers"].([]any)
-	if !ok || len(servers) == 0 {
-		t.Fatalf("servers missing in persisted config: %v", settings)
-	}
-	first, _ := servers[0].(map[string]any)
-	if first["address"] != "9.9.9.9" {
+	if settings["address"] != "9.9.9.9" {
 		t.Errorf("address = %v, want 9.9.9.9 — the edited config should have been persisted",
-			first["address"])
+			settings["address"])
 	}
 }
 
