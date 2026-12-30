@@ -106,7 +106,7 @@ go mod tidy && go vet ./...
 - `CheckXrayRunningJob`（30s）— 连续 2 次检测到未运行才置重启标志，避开重启窗口。
 - `XrayTrafficJob`（10s，启动后延迟 5s 注册）— 拉取流量并按 tag 累加到 Inbound 的 up/down（`reset=true`，xray 侧计数清零）。
 - `CheckInboundJob`（30s）— 把超流量或已过期的 inbound 置 `enable=false` 并触发重启。**停用原因要分开记**：`DisableInvalidInbounds` 拆成两条 UPDATE，超流量那条额外写 `disabled_by_traffic = true`，到期那条不写；顺序不能反，两者同时成立时先执行的到期那条已经把 `enable` 置 false，超流量那条的 `enable = true` 条件不再匹配，于是「过期」这个更强的停用理由胜出，该入站不会在下一个重置周期自己活过来。
-- `TrafficResetJob`（1h）— 见「流量自动重置」一节。
+- `TrafficResetJob`（1m）— 见「流量自动重置」一节。
 - `MeterPoolJob`（1h）— 重算计量池（每个入站当前正在被计量的 Top-K 注册域名），只在池真的变了时才置重启标志。刻意不做延迟首次触发：池已经在库里，面板重启后生成期照常读得到。**还没量到过字节的域名要进池试用，窗口内必须有至少 `meterMinTrialConns`（3）次「落到规则表末尾」的连接**（`AccessLogService.MeterableConnCounts`：`no_rule_hit` 或已走计量出站），并按这个次数折算权重——计量规则排在最后，被分流规则送走的域名连接数再多也量不到；线上实测改动前一天 366 次进池只有 4 次量到过字节，其余每小时空转、整表热下发一次路由。访问日志关闭时退回只看域名统计连接数的旧口径。**换池只增量下发计量规则（v1.56.4 起）**：`applyRoutingDiff`（`web/service/xray.go`）在只换了计量池时用 `xray.TailRuleDelta`（`xray/hot_diff_rules.go`）按 ruleTag 删掉退池的计量规则、只把新进的接到核心规则表末尾（`RemoveRules` + `AppendRoutingRules`，后者是 `AddRule` 的追加模式），其余规则（含 11 万条的大规则）留在核心里不重建。整表下发时 xray 把每条规则重建一遍：内联的域名、IP 段不进它的缓存，每建一个匹配器强制 GC 两次，带 IP 守卫的计量规则一条 4 次——生产机（xray 26.11.9，池里 45 条）每小时满核约 9 秒（2026-11-12 实测，网卡同时只有约 1 Mbit/s，不是流量）。同版本 xray 本机按生产形状实测：整表 200 次强制 GC、约 4.9 秒 CPU，增量（进 2 条、IP 规则 5 条）18 次、约 0.27 秒。三条约定：① 计量规则带与计量出站同名的 ruleTag，并且必须是规则表末尾连续的一段，`TailRuleDelta` 校验不过就整表下发；② `Pool` 按进池时刻排序，新进的排在各自那一组的末尾——按域名排的话新域名插在中间，其后的计量规则都得删了重建；IP 计量规则必须排在全部域名规则之后，所以有新域名进池时 IP 规则会删了重加；③ 增量的任何一步失败都退回整表下发，不判热应用失败——那会整进程重启 xray、掐断所有人的连接，而换池每小时都有。增量执行完之后核心的规则表与整表下发逐条相同（`TestTailRuleDeltaReproducesTheNewRuleListExactly`；真 xray 上 `TestMeterPoolChangeIsAppliedIncrementallyAgainstRealXray` 用 `ListRule` 核对——web/service 的测试会切到仓库根目录，用的是 `bin/` 里的 xray（写这条时是 26.7.28），生产同版本的 26.11.9 是临时换进 `bin/` 跑通的）。日志：每次换池一行 Info「xray 计量池改动已增量下发：删除 N 条、追加 M 条计量规则，无需重启」；退回整表时是 Info「计量池改动无法增量下发…」或 Warning「计量规则增量下发失败…」。别的整表下发（改分流规则、订阅刷新换了大组）仍会让 xray 重建全部规则。**退池的计量出站在它的规则删掉之后才删**（v1.56.5 起，见「xray 进程与配置合成」里「热应用下发的顺序」）：改动前热应用先删出站、后删规则，中间这段从该入站发往刚退池域名的新连接被 xray 断开（xray 遇到指向不存在出站的规则就断开连接、不回落默认出站，已实测）。
 - `AutoTravelJob`（1m）— 自动出差放行，见「地区限制的降级、出差通行证与自动出差放行」。
 - `AutoRegionJob`（10m）— 自动管理地区限制（首次设置、接管存量入站），同一节。
@@ -401,22 +401,23 @@ fail open 有三条边界，都不能收紧成拒绝：xray 自身故障（二�
 
 每个入站可以选一种重置周期，到点把 `up`/`down` 清零（`web/service/traffic_reset.go`、`web/job/traffic_reset_job.go`）。`model.Inbound` 为此加了三列，默认值全是零值，所以 **AutoMigrate 给老库加上它们之后，没有任何入站会被清零——升级后行为零变化**。
 
-- `TrafficResetMode` — `TrafficResetOff`(0) / `TrafficResetMonthly`(1，每月 1 号) / `TrafficResetBillCycle`(2，按订阅周期)。
-- `DisabledByTraffic` — 标记「这次停用是因超流量」，写入方只有 `DisableInvalidInbounds`（置 true）、`UpdateInbound`/`RenewInbound`/一次成功的重新启用（置 false）。`UpdateInbound` **只在启用状态被改动或保存后为启用时**才清它：只改备注、限速等其他字段时保留（修复前任何编辑都清掉它，入站悄悄失去下个周期自动恢复的资格）；要让超额停用的入站保持停用，先启用再停用一次。列表上的停用原因与自动恢复日期由只读接口 `POST /aui/inbound/attention/summary`（`InboundAttentionService`）给出，标记本身仍不下发、不可提交。
+- `TrafficResetMode` — `TrafficResetOff`(0) / `TrafficResetMonthly`(1，每月 1 号 00:00) / `TrafficResetBillCycle`(2，按订阅周期，精确到时分)。
+- `DisabledByTraffic` — 标记「这次停用是因超流量」，写入方只有 `DisableInvalidInbounds`（置 true）、`RenewInbound` 的提前续费且用量已用完（置 true，见下）、`UpdateInbound`/`RenewInbound`/一次成功的重新启用（置 false）。`UpdateInbound` **只在启用状态被改动或保存后为启用时**才清它：只改备注、限速等其他字段时保留（修复前任何编辑都清掉它，入站悄悄失去下个周期自动恢复的资格）；要让超额停用的入站保持停用，先启用再停用一次。列表上的停用原因与自动恢复日期由只读接口 `POST /aui/inbound/attention/summary`（`InboundAttentionService`）给出，标记本身仍不下发、不可提交。
 - `LastResetAt` — 上一次清零对应的**周期时刻**，不是执行时刻。
 
 后两列 `json` 与 `form` 标签都是 `"-"`：**它们是服务端状态，既不下发给前端也不接受前端提交**。让浏览器能改 `DisabledByTraffic`，一个被管理员手动停用的入站就能被伪造成「因超流量停用」、下个周期自己活过来；能改 `LastResetAt`，把它置 0 就能让下一轮任务立刻清一次流量、绕过流量配额。两条绑定路径各有一条回归测试（`web/controller/inbound_traffic_reset_test.go`）。
 
 **编辑表单从不写 `up`/`down`，`enable` 与 `autoTravel` 按页面打开时的值三方合并**（`InboundEditBase` / `UpdateInboundFrom`）。入站列表只在打开页面和自己操作之后刷新，而流量任务每 10 秒在累加用量、到期 / 超流量任务改 `enable`、总开关接管改 `autoTravel`：整行写回会把用量倒回去（超额被停的人被放回来、周期重置后又被旧用量停掉）、把接管悄悄撤销。前端在打开编辑框时记下 `enableBase` / `autoTravelBase` 一并提交，服务端只在提交值与它不同（管理员确实改了）时写入，否则保留库里此刻的值；没带 base 的请求（升级前打开的页面）按请求值写。**合并（`mergeInboundEdit`）做两次**：校验之前用读到的那一份，写入时在事务里按此刻的行再合并一次再 `Save`——校验要跑一次真实 xray（几百毫秒到几秒），这期间流量任务累加的用量、到期 / 超流量任务的停用、周期重置都会被快照整行写回盖掉（`TestUpdateInboundKeepsChangesMadeDuringValidation`）。列表上的启用开关走 `POST /aui/inbound/enable/:id`（只改 `enable`），「重置流量」走 `POST /aui/inbound/resetTraffic/:id`（只清用量；只因超流量停用、还没到期的随之拉回，与周期重置同口径，不碰 `LastResetAt`）。注意 `web/inbound_model_test.go` 的既有不变量要求 `model.Inbound` 的每个 json 字段在 `models.js` 的 `DBInbound` 里有同名属性——标成 `json:"-"` 正是让它跳过这两列的方式，**不要为了让那条测试通过而把它们加进前端模型**。
 
-四条不变量：
+五条不变量：
 
-- **判定用「上次重置时刻 vs 本周期重置时刻」，不是「今天是不是重置日」。** 任务每小时跑一次，重置日当天不会重复清零；面板停机几天后重启，第一次跑会把漏掉的那一次补上。
-- **订阅日在运行时从 `ExpiryTime` 推导，不存快照**（`resetDayFor`）。按 30 天续期会让到期日往后漂，存了快照的话重置日不会跟着变，而「订阅周期」这个名字要求它跟着变。代价是重置日与到期日绑定，分不开。
-- **日号超过当月天数时取当月最后一天**（`monthlyInstant`）。31 号订阅的用户在二月，`time.Date` 会把 2 月 31 日归一成 3 月 3 日，重置时刻悄悄跑到下个月，表征只是「某几个月不清零」，没有任何一层会报错。同理回退一个月**不能用 `AddDate(0,-1,0)`**：它作用在已经钳制过的 4 月 30 日上会回到 3 月 30 日，而正确答案是 3 月 31 日（`previousMonth` 显式回退）。
-- **切换模式时把 `LastResetAt` 顶到当前**（`UpdateInbound`）。否则从「按订阅周期(28 号)」改到「每月 1 号」会立刻触发一次计划外的清零：上次重置停在 8/28，而 9/1 这个新周期点已经过去。模式没变则不顶，否则每编辑一次入站就把周期往后推一次，重置永远轮不到。日程的其他变化同样不能凭空造出一次清零（`raisedResetFloor`）：订阅周期的日号随到期时间变了（编辑、续期）、面板时区换了（`UpdateAllSetting` → `RaiseResetFloorsForTimeZone`）时，只要旧日程下本周期已经清过，就把 `LastResetAt` 顶到新日程的本周期时刻；日程没变、或旧日程下本周期的重置已经到期还没跑（每小时一轮，月初那一小时里）时不顶——那次是该清的（`TestEditWithoutScheduleChangeKeepsDueReset`）。
+- **判定用「上次重置时刻 vs 本周期重置时刻」，不是「今天是不是重置日」。** 任务每分钟跑一次，重置日当天不会重复清零；面板停机几天后重启，第一次跑会把漏掉的那一次补上。
+- **订阅日连同时分在运行时从 `ExpiryTime` 推导，不存快照**（`resetScheduleFor`）：7 月 10 日 15:30 到期就是每月 10 号 15:30 重置（2026-12-30 之前固定 00:00）。同一天内清过一次就算本周期已清（`resetDone`）：旧版本留下的 00:00 记录升级后不会在当天 15:30 再清一次；因此换成按订阅周期时 `LastResetAt` 记上一个重置时刻而不是此刻，否则当天稍后那次会被跳过。续期可能挪动到期日（7 天、自定义日期），存了快照的话重置日不会跟着变，而「订阅周期」这个名字要求它跟着变。代价是重置日与到期日绑定，分不开；1 月 31 日续一个月到 2 月 28 日，此后重置日就是 28 号。
+- **买几个月就给几份流量**（`TestRenewMonthsAlwaysGivesExactQuotas` 逐日扫一整年）。靠三条一起成立：续期预设按自然月（`RenewTerm.Months` / `addMonths`，不用 `AddDate`；前端预览 `DateUtil.addPanelMonths` 同口径），日号不漂移；按订阅周期时**与到期重合的那一次不重置**（`dueResetInstant`），「自动恢复时刻」同口径；提前续费**保留用量**、等原重置时刻再清（`planRenewal`），已用完的保持停用并标 `DisabledByTraffic`。其余两种模式续期照旧当场清零。
+- **日号超过当月天数时取当月最后一天**（`resetSchedule.in`）。31 号订阅的用户在二月，`time.Date` 会把 2 月 31 日归一成 3 月 3 日，重置时刻悄悄跑到下个月，表征只是「某几个月不清零」，没有任何一层会报错。同理回退一个月**不能用 `AddDate(0,-1,0)`**：它作用在已经钳制过的 4 月 30 日上会回到 3 月 30 日，而正确答案是 3 月 31 日（`previousMonth` 显式回退）。
+- **切换模式时把 `LastResetAt` 顶到当前**（`UpdateInbound`）。否则从「按订阅周期(28 号)」改到「每月 1 号」会立刻触发一次计划外的清零：上次重置停在 8/28，而 9/1 这个新周期点已经过去。模式没变则不顶，否则每编辑一次入站就把周期往后推一次，重置永远轮不到。日程的其他变化同样不能凭空造出一次清零（`raisedResetFloor`）：订阅周期的日号随到期时间变了（编辑、续期）、面板时区换了（`UpdateAllSetting` → `RaiseResetFloorsForTimeZone`）时，只要旧日程下本周期已经清过，就把 `LastResetAt` 顶到新日程的本周期时刻；日程没变、或旧日程下本周期的重置已经到期还没跑（每分钟一轮，或面板刚停过机）时不顶——那次是该清的（`TestEditWithoutScheduleChangeKeepsDueReset`）。
 
-「按订阅周期」+ 无到期时间是非法组合，`checkTrafficResetMode` 在 `AddInbound`/`UpdateInbound` 两处都拒绝——存下来静默地永不生效比报错难查得多。前端会在到期时间为空时禁掉那个选项并给出提示，但**那不是防线**，请求可以直接构造。执行期还有第二道：`resetDayFor` 返回 `false` 时整条跳过并记 `logger.Warning`，挡住直接改库或将来某条新写入路径留下的脏数据。
+「按订阅周期」+ 无到期时间是非法组合，`checkTrafficResetMode` 在 `AddInbound`/`UpdateInbound` 两处都拒绝——存下来静默地永不生效比报错难查得多。前端会在到期时间为空时禁掉那个选项并给出提示，但**那不是防线**，请求可以直接构造。执行期还有第二道：`resetScheduleFor` 返回 `false` 时整条跳过并记 `logger.Warning`，挡住直接改库或将来某条新写入路径留下的脏数据。
 
 只有**重新启用**才置重启标志（`TrafficResetJob`）：单纯清零 `up`/`down` 不进 xray 配置，白置标志只会让那个 10 秒的消费任务空跑一次。重置也不影响用量图表——历史桶记的是「某小时用了多少」，与累计计数器语义无关（见下一节）。
 

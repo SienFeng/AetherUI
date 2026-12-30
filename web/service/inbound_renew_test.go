@@ -56,7 +56,7 @@ func TestRenewInboundAddsDaysOnTopOfUnexpiredTime(t *testing.T) {
 	in := makeInbound(t, old, true, 0, 0)
 
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 30, 0); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestRenewInboundStartsFromNowWhenAlreadyExpired(t *testing.T) {
 
 	before := nowMillis()
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 30, 0); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 	after := nowMillis()
@@ -92,7 +92,7 @@ func TestRenewInboundStartsFromNowWhenNeverExpires(t *testing.T) {
 
 	before := nowMillis()
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 7, 0); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 7, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 	after := nowMillis()
@@ -109,7 +109,7 @@ func TestRenewInboundResetsTrafficAndReenables(t *testing.T) {
 	in := makeInbound(t, nowMillis()-dayMillis, false, 900, 1100)
 
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 30, 0); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 
@@ -128,7 +128,7 @@ func TestRenewInboundSetsExplicitExpiryTime(t *testing.T) {
 	want := nowMillis() + 100*testDayMillis
 
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 0, want); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 0, ExpiryTime: want}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestRenewInboundKeepsDisabledWhenNewExpiryIsInThePast(t *testing.T) {
 	past := nowMillis() - 10*testDayMillis
 
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 0, past); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 0, ExpiryTime: past}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 
@@ -163,15 +163,17 @@ func TestRenewInboundKeepsDisabledWhenNewExpiryIsInThePast(t *testing.T) {
 
 func TestRenewInboundRejectsInvalidArguments(t *testing.T) {
 	cases := []struct {
-		name       string
-		days       int
-		expiryTime int64
+		name string
+		term RenewTerm
 	}{
-		{"两者都没给", 0, 0},
-		{"两者都给了", 30, nowMillis() + testDayMillis},
-		{"天数为负", -1, 0},
-		{"天数超出上限", 4000, 0},
-		{"到期时间为负", 0, -1},
+		{"都没给", RenewTerm{}},
+		{"天数与到期时间都给了", RenewTerm{Days: 30, ExpiryTime: nowMillis() + testDayMillis}},
+		{"天数与月数都给了", RenewTerm{Days: 30, Months: 1}},
+		{"天数为负", RenewTerm{Days: -1}},
+		{"天数超出上限", RenewTerm{Days: 4000}},
+		{"月数为负", RenewTerm{Months: -1}},
+		{"月数超出上限", RenewTerm{Months: 121}},
+		{"到期时间为负", RenewTerm{ExpiryTime: -1}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -179,7 +181,7 @@ func TestRenewInboundRejectsInvalidArguments(t *testing.T) {
 			in := makeInbound(t, 0, true, 7, 8)
 
 			s := InboundService{}
-			if err := s.RenewInbound(in.Id, c.days, c.expiryTime); err == nil {
+			if err := s.RenewInbound(in.Id, c.term, time.Now()); err == nil {
 				t.Fatal("want error, got nil")
 			}
 
@@ -195,7 +197,7 @@ func TestRenewInboundRejectsInvalidArguments(t *testing.T) {
 func TestRenewInboundRejectsUnknownId(t *testing.T) {
 	setupDB(t)
 	s := InboundService{}
-	if err := s.RenewInbound(99999, 30, 0); err == nil {
+	if err := s.RenewInbound(99999, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err == nil {
 		t.Fatal("want error for unknown id, got nil")
 	}
 }
@@ -205,7 +207,7 @@ func TestRenewInboundLeavesOtherColumnsUntouched(t *testing.T) {
 	in := makeInbound(t, nowMillis()+testDayMillis, true, 0, 0)
 
 	s := InboundService{}
-	if err := s.RenewInbound(in.Id, 30, 0); err != nil {
+	if err := s.RenewInbound(in.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatalf("RenewInbound: %v", err)
 	}
 

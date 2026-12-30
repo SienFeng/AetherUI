@@ -230,6 +230,12 @@ class DateUtil {
         return wall - DateUtil.panelOffset(guess);
     }
 
+    // 按面板时区的日历往后推 n 个自然月：钟面时间不变，日号超过当月天数时取月末（moment 自带钳制）。
+    // 与后端 addMonths 同一口径。
+    static addPanelMonths(millis, n) {
+        return DateUtil.fromPanelMoment(DateUtil.toPanelMoment(millis).add(n, 'months'));
+    }
+
     // 面板时区在 millis 这一刻相对 UTC 的偏移（毫秒），东八区为 +8 小时。
     static panelOffset(millis) {
         const p = DateUtil.panelParts(millis);

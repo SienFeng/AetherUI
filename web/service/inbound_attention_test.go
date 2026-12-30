@@ -23,9 +23,14 @@ func TestDisabledReasonOf(t *testing.T) {
 		{"手动停用", model.Inbound{ExpiryTime: at(2026, 12, 1, 0)}, disabledReasonManual, 0},
 		{"超额·每月 1 号恢复", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetMonthly},
 			disabledReasonTraffic, at(2026, 12, 1, 0)},
-		// 线上的典型情况：按订阅周期、到期 11-24 20:00，重置日 24 号 00:00 早于到期，会恢复。
-		{"超额·订阅周期恢复", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetBillCycle, ExpiryTime: at(2026, 11, 24, 20)},
-			disabledReasonTraffic, at(2026, 11, 24, 0)},
+		{"超额·订阅周期恢复", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetBillCycle, ExpiryTime: at(2026, 12, 24, 20)},
+			disabledReasonTraffic, at(2026, 11, 24, 20)},
+		// 最后一次与到期重合：最后一个周期里用完就等续期。
+		{"超额·最后一个周期", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetBillCycle, ExpiryTime: at(2026, 11, 24, 20)},
+			disabledReasonTraffic, 0},
+		// 今天已经清过（旧版本固定在 00:00），今天 20:00 不会再清，下一次在下个月。
+		{"超额·今天已清过", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetBillCycle, ExpiryTime: at(2027, 1, 5, 20), LastResetAt: at(2026, 11, 5, 0)},
+			disabledReasonTraffic, at(2026, 12, 5, 20)},
 		{"超额·没开重置", model.Inbound{DisabledByTraffic: true}, disabledReasonTraffic, 0},
 		// 每月 1 号重置，但 11-20 就到期：重置任务不会拉回已到期的。
 		{"超额·重置前已到期", model.Inbound{DisabledByTraffic: true, TrafficResetMode: model.TrafficResetMonthly, ExpiryTime: at(2026, 11, 20, 0)},
@@ -41,15 +46,15 @@ func TestDisabledReasonOf(t *testing.T) {
 
 func TestNextResetInstantForRollsOverYearAndClamps(t *testing.T) {
 	loc := time.UTC
-	if got := nextResetInstantFor(time.Date(2026, 12, 20, 0, 0, 0, 0, loc), 1, loc); got != time.Date(2027, 1, 1, 0, 0, 0, 0, loc).UnixMilli() {
+	if got := nextResetInstantFor(time.Date(2026, 12, 20, 0, 0, 0, 0, loc), resetSchedule{day: 1}, loc); got != time.Date(2027, 1, 1, 0, 0, 0, 0, loc).UnixMilli() {
 		t.Errorf("跨年：%v", time.UnixMilli(got).UTC())
 	}
 	// 31 号的周期在二月钳到月末。
-	if got := nextResetInstantFor(time.Date(2027, 2, 1, 0, 0, 0, 0, loc), 31, loc); got != time.Date(2027, 2, 28, 0, 0, 0, 0, loc).UnixMilli() {
+	if got := nextResetInstantFor(time.Date(2027, 2, 1, 0, 0, 0, 0, loc), resetSchedule{day: 31}, loc); got != time.Date(2027, 2, 28, 0, 0, 0, 0, loc).UnixMilli() {
 		t.Errorf("钳制：%v", time.UnixMilli(got).UTC())
 	}
 	// 恰好是重置时刻那一刻：已经发生过，下一次在下个月。
-	if got := nextResetInstantFor(time.Date(2026, 11, 1, 0, 0, 0, 0, loc), 1, loc); got != time.Date(2026, 12, 1, 0, 0, 0, 0, loc).UnixMilli() {
+	if got := nextResetInstantFor(time.Date(2026, 11, 1, 0, 0, 0, 0, loc), resetSchedule{day: 1}, loc); got != time.Date(2026, 12, 1, 0, 0, 0, 0, loc).UnixMilli() {
 		t.Errorf("当刻：%v", time.UnixMilli(got).UTC())
 	}
 }

@@ -21,7 +21,7 @@ func scheduleDays(now time.Time, loc *time.Location) (dOld, dNew int) {
 
 func futureExpiryOnDay(now time.Time, loc *time.Location, day int) int64 {
 	n := now.In(loc)
-	return time.Date(n.Year()+1, n.Month(), day, 12, 0, 0, 0, loc).UnixMilli()
+	return time.Date(n.Year()+1, n.Month(), day, 0, 0, 0, 0, loc).UnixMilli()
 }
 
 func panelLoc(t *testing.T) *time.Location {
@@ -40,7 +40,7 @@ func TestBillCycleExpiryEditDoesNotResetImmediately(t *testing.T) {
 	in := makeInboundFor(t, 10051, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetBillCycle
 		in.ExpiryTime = futureExpiryOnDay(now, loc, dOld)
-		in.LastResetAt = resetInstantFor(now, dOld, loc)
+		in.LastResetAt = resetInstantFor(now, resetSchedule{day: dOld}, loc)
 		in.Total, in.Up, in.Down = 1<<40, 5000, 7000
 	})
 	edit := *in
@@ -68,13 +68,13 @@ func TestRenewShiftingBillDayRaisesResetFloor(t *testing.T) {
 	in := makeInboundFor(t, 10052, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetBillCycle
 		in.ExpiryTime = expiry
-		in.LastResetAt = resetInstantFor(now, dOld, loc)
+		in.LastResetAt = resetInstantFor(now, resetSchedule{day: dOld}, loc)
 	})
-	if err := (&InboundService{}).RenewInbound(in.Id, days, 0); err != nil {
+	if err := (&InboundService{}).RenewInbound(in.Id, RenewTerm{Days: days, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got := reloadInbound(t, in.Id)
-	if got.LastResetAt < resetInstantFor(now, dNew, loc) {
+	if got.LastResetAt < resetInstantFor(now, resetSchedule{day: dNew}, loc) {
 		t.Errorf("续期把订阅周期日号从 %d 挪到 %d，LastResetAt 没跟着顶上去：下一轮会计划外清零", dOld, dNew)
 	}
 }
@@ -89,7 +89,7 @@ func TestTimeZoneChangeDoesNotResetImmediately(t *testing.T) {
 	}
 	in := makeInboundFor(t, 10053, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetMonthly
-		in.LastResetAt = resetInstantFor(now, 1, sh)
+		in.LastResetAt = resetInstantFor(now, resetSchedule{day: 1}, sh)
 		in.Total, in.Up, in.Down = 1<<40, 5000, 7000
 	})
 	s := validBaseSetting()
@@ -106,11 +106,11 @@ func TestTimeZoneChangeDoesNotResetImmediately(t *testing.T) {
 }
 
 // 日程没变的编辑（改个备注）不能顶掉一次已经到期、任务还没来得及跑的重置：每月 1 号 00:00 之后、
-// 每小时一轮的任务跑之前改一下入站，这个月就不清了。
+// 每分钟一轮的任务跑之前改一下入站，这个月就不清了。
 func TestEditWithoutScheduleChangeKeepsDueReset(t *testing.T) {
 	setupDB(t)
 	loc, now := panelLoc(t), time.Now()
-	thisMonth := resetInstantFor(now, 1, loc)
+	thisMonth := resetInstantFor(now, resetSchedule{day: 1}, loc)
 	edited := makeInboundFor(t, 10054, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetMonthly
 		in.LastResetAt = thisMonth - 1 // 上个周期清过，本周期还没清
@@ -125,7 +125,7 @@ func TestEditWithoutScheduleChangeKeepsDueReset(t *testing.T) {
 	if err := (&InboundService{}).UpdateInbound(&edit); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&InboundService{}).RenewInbound(renewed.Id, 30, 0); err != nil {
+	if err := (&InboundService{}).RenewInbound(renewed.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	n, _, err := (&InboundService{}).ResetDueTraffic(now.Add(time.Minute), loc)
@@ -147,7 +147,7 @@ func TestTimeZoneChangeKeepsPendingReset(t *testing.T) {
 	now := time.Now()
 	in := makeInboundFor(t, 10055, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetMonthly
-		in.LastResetAt = resetInstantFor(now, 1, sh) - 1
+		in.LastResetAt = resetInstantFor(now, resetSchedule{day: 1}, sh) - 1
 	})
 	if err := (&InboundService{}).RaiseResetFloorsForTimeZone(now, sh, mustLoc(t, "Europe/Berlin")); err != nil {
 		t.Fatal(err)

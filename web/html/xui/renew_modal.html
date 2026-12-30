@@ -16,10 +16,10 @@
     <a-form layout="vertical">
         <a-form-item label="续期时长">
             <!-- 选了自定义日期后预设失效，这里直接置灰，避免"看着选中却不生效"的歧义 -->
-            <a-radio-group v-model="renewModal.days" button-style="solid"
+            <a-radio-group v-model="renewModal.preset" button-style="solid"
                            :disabled="!!renewModal.customDate"
-                           @change="renewModal.onDaysChange">
-                <a-radio-button v-for="p in renewModal.presets" :key="p.days" :value="p.days">
+                           @change="renewModal.onPresetChange">
+                <a-radio-button v-for="p in renewModal.presets" :key="p.key" :value="p.key">
                     [[ p.label ]]
                 </a-radio-button>
             </a-radio-group>
@@ -38,7 +38,8 @@
             <b class="cell-num">[[ newText ]]</b>
         </div>
         <div class="renew-note">
-            <template v-if="willReenable">续期后将重置已用流量并重新启用该入站。</template>
+            <template v-if="keepsUsage">提前续费：已用流量保留到本周期的重置时刻再清零（时刻已过则立即清零），停用的入站会重新启用。流量已用完的到那时才恢复；要马上恢复，续期后再点「重置流量」。</template>
+            <template v-else-if="willReenable">续期后将重置已用流量并重新启用该入站。</template>
             <template v-else>新的到期时间不在将来，等同于立即停用：不会重置流量，也不会重新启用。</template>
             <template v-if="isNeverExpire">该入站当前为无限期，续期后将变成有期限的。</template>
         </div>
@@ -51,22 +52,23 @@
         visible: false,
         confirmLoading: false,
         dbInbound: null,
-        days: 30,
-        // moment 对象或 null。非空时以它为准，忽略 days。
+        preset: 'm1',
+        // moment 对象或 null。非空时以它为准，忽略 preset。
         // 它的本地字段是面板时区的钟面时间，取毫秒必须走 DateUtil.fromPanelMoment。
         customDate: null,
         presets: [
-            { days: 7, label: '7 天' },
-            { days: 30, label: '1 个月' },
-            { days: 60, label: '2 个月' },
-            { days: 90, label: '3 个月' },
-            { days: 180, label: '半年' },
-            { days: 365, label: '1 年' },
+            // 月数按自然月算（4 月 10 日续 3 个月到 7 月 10 日），重置日号因此不漂移。
+            { key: 'd7', days: 7, months: 0, label: '7 天' },
+            { key: 'm1', days: 0, months: 1, label: '1 个月' },
+            { key: 'm2', days: 0, months: 2, label: '2 个月' },
+            { key: 'm3', days: 0, months: 3, label: '3 个月' },
+            { key: 'm6', days: 0, months: 6, label: '半年' },
+            { key: 'm12', days: 0, months: 12, label: '1 年' },
         ],
         confirm(payload) {},
         show({ dbInbound = null, confirm = (payload) => {} }) {
             renewModal.dbInbound = dbInbound;
-            renewModal.days = 30;
+            renewModal.preset = 'm1';
             renewModal.customDate = null;
             renewModal.confirm = confirm;
             renewModal.visible = true;
@@ -78,8 +80,11 @@
         loading(loading = true) {
             renewModal.confirmLoading = loading;
         },
-        // 选了预设天数就放弃自定义日期，两者互斥——后端也只接受其中一个。
-        onDaysChange() {
+        term() {
+            return renewModal.presets.find(p => p.key === renewModal.preset);
+        },
+        // 选了预设时长就放弃自定义日期，两者互斥——后端也只接受其中一个。
+        onPresetChange() {
             renewModal.customDate = null;
         },
         onCustomDateChange(value) {
@@ -87,8 +92,8 @@
         },
         ok() {
             const payload = renewModal.customDate
-                ? { days: 0, expiryTime: DateUtil.fromPanelMoment(renewModal.customDate) }
-                : { days: renewModal.days, expiryTime: 0 };
+                ? { days: 0, months: 0, expiryTime: DateUtil.fromPanelMoment(renewModal.customDate) }
+                : { days: renewModal.term().days, months: renewModal.term().months, expiryTime: 0 };
             renewModal.confirm(payload);
         },
     };
@@ -106,7 +111,7 @@
             isNeverExpire() {
                 return this.currentExpiryTime === 0;
             },
-            // 与后端 renewedExpiry 保持一致：未到期在原时间上叠加，
+            // 与后端 RenewTerm.newExpiry 保持一致：未到期在原时间上叠加，
             // 已过期或无限期从当前时刻起算。这里只用于预览，最终以后端写入的为准。
             newExpiryTime() {
                 if (this.renewModal.customDate) {
@@ -114,7 +119,20 @@
                 }
                 const now = new Date().getTime();
                 const base = this.currentExpiryTime > now ? this.currentExpiryTime : now;
-                return base + this.renewModal.days * oneDay;
+                const term = this.renewModal.term();
+                return term.months > 0 ? DateUtil.addPanelMonths(base, term.months) : base + term.days * oneDay;
+            },
+            // 与后端 planRenewal 保持一致：按订阅周期重置、还没到期、日号没被改掉的，保留用量。
+            // 只用于说明文案。
+            keepsUsage() {
+                const now = new Date().getTime();
+                const inbound = this.renewModal.dbInbound;
+                if (!inbound || inbound.trafficResetMode !== TRAFFIC_RESET_MODE.BILL_CYCLE
+                    || this.currentExpiryTime <= now || !this.willReenable) {
+                    return false;
+                }
+                return (!this.renewModal.customDate && this.renewModal.term().months > 0)
+                    || DateUtil.toPanelMoment(this.currentExpiryTime).date() === DateUtil.toPanelMoment(this.newExpiryTime).date();
             },
             currentText() {
                 return this.isNeverExpire ? '无限期' : DateUtil.formatMillis(this.currentExpiryTime);
