@@ -42,7 +42,7 @@ func makeInboundFor(t *testing.T, port int, mutate func(*model.Inbound)) *model.
 }
 
 // resetInstantFor 要回答的是「本周期的重置时刻是什么时候」，而不是「今天是不是
-// 重置日」。用时刻比较才能同时挡住两件事：每小时跑一次不会在重置日当天重复
+// 重置日」。用时刻比较才能同时挡住两件事：每分钟跑一次不会在重置日当天重复
 // 清零；面板停机几天后重启，第一次跑会把漏掉的那一次补上。
 func TestResetInstantForFindsMostRecentResetMoment(t *testing.T) {
 	sh := mustLoad(t, "Asia/Shanghai")
@@ -136,7 +136,7 @@ func TestResetInstantForFindsMostRecentResetMoment(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resetInstantFor(tc.now, tc.day, tc.loc)
+			got := resetInstantFor(tc.now, resetSchedule{day: tc.day}, tc.loc)
 			if got != tc.want.UnixMilli() {
 				t.Errorf("resetInstantFor = %v, want %v",
 					time.UnixMilli(got).In(tc.loc), tc.want)
@@ -149,7 +149,7 @@ func TestResetDueTrafficZeroesOnlyInboundsPastTheirResetInstant(t *testing.T) {
 	setupDB(t)
 	sh := mustLoad(t, "Asia/Shanghai")
 	now := time.Date(2026, 9, 5, 10, 0, 0, 0, sh)
-	thisPeriod := resetInstantFor(now, 1, sh)
+	thisPeriod := resetInstantFor(now, resetSchedule{day: 1}, sh)
 
 	due := makeInboundFor(t, 10011, func(in *model.Inbound) {
 		in.TrafficResetMode = model.TrafficResetMonthly
@@ -200,7 +200,7 @@ func TestResetDueTrafficReEnablesOnlyTrafficDisabledInbounds(t *testing.T) {
 	sh := mustLoad(t, "Asia/Shanghai")
 	now := time.Date(2026, 9, 5, 10, 0, 0, 0, sh)
 	nowMs := now.UnixMilli()
-	stale := resetInstantFor(now, 1, sh) - 30*testDayMillis
+	stale := resetInstantFor(now, resetSchedule{day: 1}, sh) - 30*testDayMillis
 
 	byTraffic := makeInboundFor(t, 10011, func(in *model.Inbound) {
 		in.TrafficResetMode, in.LastResetAt = model.TrafficResetMonthly, stale
@@ -526,7 +526,7 @@ func TestRenewInboundClearsDisabledByTraffic(t *testing.T) {
 			})
 
 			s := InboundService{}
-			if err := s.RenewInbound(in.Id, 0, tc.expiryTime); err != nil {
+			if err := s.RenewInbound(in.Id, RenewTerm{Days: 0, ExpiryTime: tc.expiryTime}, time.Now()); err != nil {
 				t.Fatalf("RenewInbound: %v", err)
 			}
 			if got := reloadInbound(t, in.Id); got.DisabledByTraffic {

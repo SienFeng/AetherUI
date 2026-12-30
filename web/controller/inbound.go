@@ -240,13 +240,16 @@ func (a *InboundController) renewInbound(c *gin.Context) {
 	// 所以这里必须用 form 标签而不是 json 标签。
 	form := struct {
 		Days       int   `form:"days"`
+		Months     int   `form:"months"`
 		ExpiryTime int64 `form:"expiryTime"`
 	}{}
 	if err := c.ShouldBind(&form); err != nil {
 		jsonMsg(c, "续期", err)
 		return
 	}
-	err = a.inboundService.RenewInbound(id, form.Days, form.ExpiryTime)
+	err = a.inboundService.RenewInbound(id, service.RenewTerm{
+		Days: form.Days, Months: form.Months, ExpiryTime: form.ExpiryTime,
+	}, time.Now())
 	jsonMsg(c, "续期", err)
 	if err == nil {
 		// 被停用的入站不在 xray 配置里，重新启用后必须让它重新出现。

@@ -32,8 +32,8 @@ const (
 	TrafficResetOff = 0
 	// TrafficResetMonthly 每月 1 号 00:00（面板时区）清零。
 	TrafficResetMonthly = 1
-	// TrafficResetBillCycle 按订阅周期清零：取到期时间那一天的日号，每月同一天
-	// 清零；该日在当月不存在时（31 号订阅遇上二月）取当月最后一天。
+	// TrafficResetBillCycle 按订阅周期清零：取到期时间的日号与时分，每月同一天
+	// 同一时刻清零；该日在当月不存在时（31 号订阅遇上二月）取当月最后一天。
 	// 没有到期时间就没有订阅周期，这个组合会在写入路径被拒绝。
 	TrafficResetBillCycle = 2
 )
@@ -64,7 +64,8 @@ type Inbound struct {
 	// 数据库原先不记停用原因，而流量重置要重新启用的只能是这一批：把已过期的
 	// 或管理员手动关掉的一并启用，是个静默的错误行为——面板不会有任何提示。
 	//
-	// 写入方只有两处：DisableInvalidInbounds 因超流量停用时置 true；任何一次
+	// 写入方只有两处：DisableInvalidInbounds 因超流量停用时置 true（提前续费而
+	// 用量已用完的也置 true，见 RenewInbound）；其余任何一次
 	// 手动写入（UpdateInbound / RenewInbound）与一次成功的重新启用都置 false。
 	// 管理员碰过 enable，自动停用的理由就不再成立。
 	//
@@ -78,11 +79,12 @@ type Inbound struct {
 	// 入站会被清零——升级后行为零变化。
 	TrafficResetMode int `json:"trafficResetMode" form:"trafficResetMode"`
 
-	// LastResetAt 是上一次自动清零对应的**周期时刻**（毫秒），不是执行时刻。
+	// LastResetAt 是上一次自动清零对应的**周期时刻**（毫秒），不是执行时刻；
+	// 新建、续期清零、从没清过时没有对应的周期时刻，记当时的时刻。
 	// 与 resetInstantFor 算出的本周期时刻比较，决定这一轮要不要清零。
 	//
 	// json 与 form 都标 "-"：它是服务端状态，既不下发给前端也不接受前端提交。
-	// 让浏览器能改它，就等于把「每小时跑一次不会重复清零」这条不变量交出去了
+	// 让浏览器能改它，就等于把「反复跑不会重复清零」这条不变量交出去了
 	// ——把它置 0 就能让下一轮任务立刻清一次流量，绕过流量配额。
 	LastResetAt int64 `json:"-" form:"-"`
 

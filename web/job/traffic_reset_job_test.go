@@ -70,3 +70,32 @@ func TestTrafficResetJobDoesNotFlagRestartWhenOnlyZeroing(t *testing.T) {
 		t.Error("只清零也置了重启标志")
 	}
 }
+
+// 上一轮还没跑完时跳过这一轮，下一轮照常。
+func TestTrafficResetJobSkipsWhileRunning(t *testing.T) {
+	setupJobDB(t)
+	in := makeJobInbound(t, func(in *model.Inbound) {
+		in.TrafficResetMode, in.Enable, in.Up = model.TrafficResetMonthly, true, 111
+	})
+	up := func() int64 {
+		got := &model.Inbound{}
+		if err := database.GetDB().First(got, in.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		return got.Up
+	}
+	j := NewTrafficResetJob()
+	j.running.Lock()
+	j.Run()
+	if up() != 111 {
+		t.Error("上一轮没跑完时又跑了一轮")
+	}
+	j.running.Unlock()
+	j.Run()
+	if up() != 0 {
+		t.Error("锁释放之后没有照常重置")
+	}
+	if !j.running.TryLock() {
+		t.Error("跑完没有放锁：此后永远不会再重置")
+	}
+}

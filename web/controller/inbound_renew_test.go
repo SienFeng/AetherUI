@@ -14,6 +14,7 @@ import (
 	"a-ui/database"
 	"a-ui/database/model"
 	"a-ui/web/entity"
+	"a-ui/web/service"
 )
 
 // 前端的 axios 拦截器（web/assets/js/axios-init.js）用 Qs.stringify 把请求体
@@ -125,3 +126,27 @@ func TestRenewEndpointReportsFailureWithoutChangingData(t *testing.T) {
 
 func itoa(i int) string     { return strconv.Itoa(i) }
 func itoa64(i int64) string { return strconv.FormatInt(i, 10) }
+
+// months 与 days 一样走 form 标签；按自然月推算，不是 30 天的倍数。
+func TestRenewEndpointBindsMonths(t *testing.T) {
+	r := newRenewRouter(t)
+	loc, err := (&service.SettingService{}).GetTimeLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	year := time.Now().Year() + 1
+	in := createInbound(t, time.Date(year, 4, 10, 15, 30, 0, 0, loc).UnixMilli(), true, 1, 2)
+
+	msg := postForm(t, r, "/aui/inbound/renew/"+itoa(in.Id), "days=0&months=3&expiryTime=0")
+
+	if !msg.Success {
+		t.Fatalf("success = false, msg = %q", msg.Msg)
+	}
+	got := &model.Inbound{}
+	if err := database.GetDB().First(got, in.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(year, 7, 10, 15, 30, 0, 0, loc); got.ExpiryTime != want.UnixMilli() {
+		t.Errorf("到期 = %v, want %v", time.UnixMilli(got.ExpiryTime).In(loc), want)
+	}
+}

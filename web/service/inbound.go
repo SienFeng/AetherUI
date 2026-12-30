@@ -161,6 +161,10 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) error {
 	if err := s.checkNewInbound(inbound); err != nil {
 		return err
 	}
+	// 第一份流量从新建算起：不记的话，当天稍后就是重置时刻时会再清一次（见 resetDone）。
+	if inbound.TrafficResetMode != model.TrafficResetOff {
+		inbound.LastResetAt = time.Now().Unix() * 1000
+	}
 	db := database.GetDB()
 	// 事务包住「落库 + 扩散」：扩散失败若放行，就是一个用户静默地没进规则，
 	// 正是「自动应用于新增用户」这个功能要消灭的失效。宁可整个失败让管理员
@@ -493,6 +497,15 @@ func mergeInboundEdit(cur *model.Inbound, inbound *model.Inbound, base InboundEd
 		cur.LastResetAt = time.Now().Unix() * 1000
 	}
 	cur.TrafficResetMode = inbound.TrafficResetMode
+	// 换成按订阅周期时记成上一个重置时刻，而不是此刻：今天稍后就是重置时刻的话，记成此刻会被
+	// 当成「今天已经清过」（见 resetDone），白白跳过一个月。
+	if orig.TrafficResetMode != cur.TrafficResetMode && cur.TrafficResetMode == model.TrafficResetBillCycle {
+		if loc, err := (&SettingService{}).GetTimeLocation(); err == nil {
+			if due, ok := dueResetInstant(cur, time.Now(), loc); ok {
+				cur.LastResetAt = due
+			}
+		}
+	}
 	// 模式没变、订阅周期的日号随到期时间变了（28 号改成 5 号）：同样不能当场清一次，见 raisedResetFloor。
 	// 读不出面板时区就不顶——ResetDueTraffic 那时同样读不出、不会清。
 	if orig.TrafficResetMode == cur.TrafficResetMode {

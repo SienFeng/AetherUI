@@ -28,23 +28,68 @@ func checkTrafficResetMode(in *model.Inbound) error {
 	}
 }
 
-// resetDayFor 算出这个入站每月第几天重置。第二个返回值为 false 表示它这一轮
+// resetSchedule 是每月重置的日号与钟面时间（面板时区）。
+type resetSchedule struct {
+	day, hour, min, sec int
+}
+
+// resetScheduleFor 算出这个入站每月什么时候重置。第二个返回值为 false 表示它这一轮
 // 不参与重置——关闭、模式是脏数据、或按订阅周期却没有到期时间。
 //
-// 订阅日在运行时从到期时间推导，不存快照：按 30 天续期会让到期日往后漂，
-// 存了快照的话重置日不会跟着变，而「订阅周期」这个名字要求它跟着变。
-func resetDayFor(in *model.Inbound, loc *time.Location) (int, bool) {
+// 按订阅周期时连时分一起取自到期时间：4 月 10 日 15:30 付款、续 3 个月，就在 5 月 10 日、
+// 6 月 10 日的 15:30 重置，每份流量都是完整的一个月。
+//
+// 在运行时从到期时间推导，不存快照：续期可能挪动到期日，存了快照的话重置日不会跟着变，
+// 而「订阅周期」这个名字要求它跟着变。
+func resetScheduleFor(in *model.Inbound, loc *time.Location) (resetSchedule, bool) {
 	switch in.TrafficResetMode {
 	case model.TrafficResetMonthly:
-		return 1, true
+		return resetSchedule{day: 1}, true
 	case model.TrafficResetBillCycle:
 		if in.ExpiryTime <= 0 {
-			return 0, false
+			return resetSchedule{}, false
 		}
-		return time.UnixMilli(in.ExpiryTime).In(loc).Day(), true
+		e := time.UnixMilli(in.ExpiryTime).In(loc)
+		return resetSchedule{e.Day(), e.Hour(), e.Minute(), e.Second()}, true
 	default:
+		return resetSchedule{}, false
+	}
+}
+
+// dueResetInstant 返回这个入站最近一次应当发生的重置时刻。第二个返回值同 resetScheduleFor。
+//
+// 按订阅周期时，与到期重合的那一次不算：服务已经结束，没有下一份流量可给。续期之后到期时间
+// 挪走，它随即恢复成普通的重置时刻，新买的第一个周期从它开始。
+func dueResetInstant(in *model.Inbound, now time.Time, loc *time.Location) (int64, bool) {
+	sched, ok := resetScheduleFor(in, loc)
+	if !ok {
 		return 0, false
 	}
+	instant := resetInstantFor(now, sched, loc)
+	if atExpiry(in, instant, loc) {
+		at := time.UnixMilli(instant).In(loc)
+		year, month := previousMonth(at.Year(), at.Month())
+		instant = sched.in(year, month, loc).UnixMilli()
+	}
+	return instant, true
+}
+
+// atExpiry 判断某个重置时刻是不是按订阅周期入站的到期那一次。按日期比而不是按毫秒比：
+// 到期时间落在夏令时切换的重复或跳过的那一小时里，由钟面算回来的时刻可能差一小时。
+func atExpiry(in *model.Inbound, instant int64, loc *time.Location) bool {
+	return in.TrafficResetMode == model.TrafficResetBillCycle && dateOf(instant, loc) == dateOf(in.ExpiryTime, loc)
+}
+
+func dateOf(ms int64, loc *time.Location) string {
+	return time.UnixMilli(ms).In(loc).Format(time.DateOnly)
+}
+
+// resetDone 判断 instant 这一次重置是否已经做过：上次清零在它之后，或就在同一天。
+//
+// 同一天也算，是因为一天之内不会有两个周期：旧版本按订阅周期的重置固定在 00:00，升级后
+// 同一天的 15:30 不能再清一次；当天付款时已经清过、或当天改了到期的时分，同理。
+func resetDone(last, instant int64, loc *time.Location) bool {
+	return last >= instant || last > 0 && dateOf(last, loc) == dateOf(instant, loc)
 }
 
 // raisedResetFloor 返回重置日程从 orig（在 origLoc 下）改成 next（在 nextLoc 下）之后 LastResetAt 应有的值。
@@ -53,19 +98,27 @@ func resetDayFor(in *model.Inbound, loc *time.Location) (int, bool) {
 // 的时刻多半已经过去、又晚于上次清零的时刻，任务下一轮就会马上清一次。所以旧日程下本周期已经清过时，顶到
 // 新日程的本周期时刻，表示这个周期算清过，下一次按新日程的下一个时刻来。
 //
-// 只在日程真的变了时顶；旧日程下本周期的重置已经到期、任务还没跑（每小时一轮，月初那一小时里）时也不顶
-// ——那次是该清的，顶掉了这个月就不清了。
+// 只在日程真的变了时顶；旧日程下本周期的重置已经到期、任务还没跑（每分钟一轮，或面板刚停过机）时也不顶
+// ——那次是该清的，顶掉了这个月就不清了。同一日号只改时分也不顶：同一天只算一次（见 resetDone），
+// 不会多清，顶了反而可能吞掉本周期那次。
+//
+// 已到期的按订阅周期入站被延期，返回 0，即「本周期还没清过」：新周期的第一份流量由任务下一轮给出。
+// 不能沿用旧值——上个周期不足一个月（新建、续 7 天）时，它可能晚于新日程的本周期时刻，会被当成已清过。
 func raisedResetFloor(orig *model.Inbound, origLoc *time.Location, next *model.Inbound, nextLoc *time.Location, now time.Time) int64 {
 	last := orig.LastResetAt
-	oldDay, okOld := resetDayFor(orig, origLoc)
-	newDay, okNew := resetDayFor(next, nextLoc)
-	if !okOld || !okNew || (oldDay == newDay && origLoc.String() == nextLoc.String()) {
+	if next.TrafficResetMode == model.TrafficResetBillCycle && expiredAt(orig, now) && !expiredAt(next, now) {
+		return 0
+	}
+	oldSched, okOld := resetScheduleFor(orig, origLoc)
+	newSched, okNew := resetScheduleFor(next, nextLoc)
+	if !okOld || !okNew || (oldSched.day == newSched.day && origLoc.String() == nextLoc.String()) {
 		return last
 	}
-	if last < resetInstantFor(now, oldDay, origLoc) {
+	if due, _ := dueResetInstant(orig, now, origLoc); !resetDone(last, due, origLoc) {
 		return last
 	}
-	return max(last, resetInstantFor(now, newDay, nextLoc))
+	due, _ := dueResetInstant(next, now, nextLoc)
+	return max(last, due)
 }
 
 // RaiseResetFloorsForTimeZone 在面板时区从 oldLoc 改成 newLoc 之后给按周期重置的入站顶一下 LastResetAt
@@ -87,33 +140,30 @@ func (s *InboundService) RaiseResetFloorsForTimeZone(now time.Time, oldLoc, newL
 	return nil
 }
 
-// resetInstantFor 返回 now 之前（含当刻）最近的一次「每月 day 号 00:00」的
-// 毫秒时间戳，按 loc 对齐。day 超过当月天数时取当月最后一天。
+// resetInstantFor 返回 now 之前（含当刻）最近的一次重置的毫秒时间戳，
+// 按 loc 对齐。日号超过当月天数时取当月最后一天。
 //
 // 用「上次重置时刻 vs 本周期重置时刻」比较，而不是判断「今天是不是重置日」，
-// 一并解决两件事：任务每小时跑一次，重置日当天不会重复清零；面板停机几天后
+// 一并解决两件事：任务每分钟跑一次，重置日当天不会重复清零；面板停机几天后
 // 重启，第一次跑会把漏掉的那一次补上。
-func resetInstantFor(now time.Time, day int, loc *time.Location) int64 {
+func resetInstantFor(now time.Time, sched resetSchedule, loc *time.Location) int64 {
 	n := now.In(loc)
-	candidate := monthlyInstant(n.Year(), n.Month(), day, loc)
+	candidate := sched.in(n.Year(), n.Month(), loc)
 	if candidate.After(n) {
 		year, month := previousMonth(n.Year(), n.Month())
-		candidate = monthlyInstant(year, month, day, loc)
+		candidate = sched.in(year, month, loc)
 	}
 	return candidate.UnixMilli()
 }
 
-// monthlyInstant 返回 year 年 month 月第 day 天的 00:00，day 超过当月天数时
-// 取当月最后一天。
+// in 返回 year 年 month 月的那一次重置时刻，日号超过当月天数时取当月最后一天。
 //
 // 这道钳制不能省，也不能靠 time.Date 自己去归一：31 号订阅的用户在二月会被
 // time.Date 归一成 3 月 3 日，重置时刻悄悄跑到下个月去，表征只是「某几个月
 // 不清零」，没有任何一层会报错。
-func monthlyInstant(year int, month time.Month, day int, loc *time.Location) time.Time {
-	if last := daysInMonth(year, month); day > last {
-		day = last
-	}
-	return time.Date(year, month, day, 0, 0, 0, 0, loc)
+func (r resetSchedule) in(year int, month time.Month, loc *time.Location) time.Time {
+	day := min(r.day, daysInMonth(year, month))
+	return time.Date(year, month, day, r.hour, r.min, r.sec, 0, loc)
 }
 
 // daysInMonth 用「下个月 0 号」拿当月天数，闰年由标准库自己算。
@@ -152,17 +202,21 @@ func (s *InboundService) ResetDueTraffic(now time.Time, loc *time.Location) (int
 		// 写入路径已经挡住非法组合，这里再拦一道是为了直接改库、或将来某条
 		// 新的写入路径漏掉校验留下的脏数据：宁可不重置让管理员察觉，也不能
 		// 猜一个日号去清零。
-		day, ok := resetDayFor(in, loc)
+		instant, ok := dueResetInstant(in, now, loc)
 		if !ok {
 			logger.Warning("跳过入站", in.Tag,
 				"的流量重置：重置周期无法确定（模式", in.TrafficResetMode, "）")
 			continue
 		}
-		instant := resetInstantFor(now, day, loc)
-		if in.LastResetAt >= instant {
+		if resetDone(in.LastResetAt, instant, loc) {
 			continue
 		}
-		fields := map[string]any{"up": 0, "down": 0, "last_reset_at": instant}
+		// 从没清过的（老入站、到期后被延期的）从此刻起算：记成周期时刻的话，今天稍后到点又会清一次。
+		stamp := instant
+		if in.LastResetAt == 0 {
+			stamp = now.UnixMilli()
+		}
+		fields := map[string]any{"up": 0, "down": 0, "last_reset_at": stamp}
 		// 只把「因超流量被自动停用、且还没到期」的那一批拉回来。已过期的
 		// 不动，也不清标记：管理员续期时 RenewInbound 会一并处理。
 		reviving := in.DisabledByTraffic && !in.Enable && !expiredAt(in, now)

@@ -180,7 +180,7 @@ func TestReviveRejectsInboundThatCoreRefuses(t *testing.T) {
 	}
 
 	c := bad(40123, false)
-	if err := s.RenewInbound(c.Id, 30, 0); err == nil {
+	if err := s.RenewInbound(c.Id, RenewTerm{Days: 30, ExpiryTime: 0}, time.Now()); err == nil {
 		t.Error("续期会重新启用入站，核心不认它时应当被拒绝")
 	}
 	if !stillDisabled(c.Id) {

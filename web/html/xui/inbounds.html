@@ -1136,8 +1136,8 @@
                             const day = DateUtil.formatMillis(a.autoRestoreAt).slice(5, 10);
                             return {
                                 text: '超额停用', sub: day + ' 恢复',
-                                title: '流量用完被自动停用，' + DateUtil.formatMillis(a.autoRestoreAt).slice(0, 10)
-                                    + ' 流量重置时自动恢复（重置任务每小时跑一次）。想让它保持停用：先启用再停用一次',
+                                title: '流量用完被自动停用，' + DateUtil.formatMillis(a.autoRestoreAt).slice(0, 16)
+                                    + ' 流量重置时自动恢复。想让它保持停用：先启用再停用一次',
                             };
                         }
                         return { text: '超额停用', title: '流量用完被自动停用；没有开启流量重置，或重置前就会到期，不会自动恢复' };

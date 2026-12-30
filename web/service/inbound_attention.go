@@ -239,29 +239,32 @@ func disabledReasonOf(in *model.Inbound, now time.Time, loc *time.Location) (str
 	if !in.DisabledByTraffic {
 		return disabledReasonManual, 0
 	}
-	day, ok := resetDayFor(in, loc)
+	sched, ok := resetScheduleFor(in, loc)
 	if !ok {
 		return disabledReasonTraffic, 0
 	}
-	next := nextResetInstantFor(now, day, loc)
-	// 那一刻之前就已到期的，重置任务不会拉回它。
-	if in.ExpiryTime > 0 && in.ExpiryTime <= next {
+	next := nextResetInstantFor(now, sched, loc)
+	if resetDone(in.LastResetAt, next, loc) { // 今天已经清过一次，下一次在下个月
+		next = nextResetInstantFor(time.UnixMilli(next), sched, loc)
+	}
+	// 那一刻之前就已到期的，重置任务不会拉回它；按订阅周期的最后一次与到期重合（见 dueResetInstant）。
+	if in.ExpiryTime > 0 && in.ExpiryTime <= next || atExpiry(in, next, loc) {
 		return disabledReasonTraffic, 0
 	}
 	return disabledReasonTraffic, next
 }
 
-// nextResetInstantFor 返回 now 之后（不含当刻）最近的一次「每月 day 号 00:00」，与
-// resetInstantFor 同一套钳制规则。重置任务每小时跑一次，实际恢复会在这一刻之后一小时内。
-func nextResetInstantFor(now time.Time, day int, loc *time.Location) int64 {
+// nextResetInstantFor 返回 now 之后（不含当刻）最近的一次重置，与
+// resetInstantFor 同一套钳制规则。重置任务每分钟跑一次，实际恢复会在这一刻之后一分钟左右。
+func nextResetInstantFor(now time.Time, sched resetSchedule, loc *time.Location) int64 {
 	n := now.In(loc)
-	candidate := monthlyInstant(n.Year(), n.Month(), day, loc)
+	candidate := sched.in(n.Year(), n.Month(), loc)
 	if !candidate.After(n) {
 		year, month := n.Year(), n.Month()+1
 		if month > time.December {
 			year, month = year+1, time.January
 		}
-		candidate = monthlyInstant(year, month, day, loc)
+		candidate = sched.in(year, month, loc)
 	}
 	return candidate.UnixMilli()
 }
